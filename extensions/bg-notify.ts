@@ -69,6 +69,12 @@ function ensureLogDir(): string {
 	return logDir;
 }
 
+function closeLog(fd: number): void {
+	try {
+		fs.closeSync(fd);
+	} catch {}
+}
+
 function elapsed(task: Task): string {
 	const end = task.endedAt ?? Date.now();
 	const secs = Math.round((end - task.startedAt) / 1000);
@@ -122,12 +128,7 @@ const deliveryMode: "steer" | "followUp" =
 	process.env.PI_BG_NOTIFY_MODE === "followUp" ? "followUp" : "steer";
 
 function notifyAgent(pi: ExtensionAPI, task: Task): void {
-	const ok = task.status === "done";
-	const text =
-		`[bg] Background task finished: ${summarize(task)}. ` +
-		(ok
-			? "Read the tail of the log to confirm the result, then continue with the next step."
-			: "Read the tail of the log to see why it failed.");
+	const text = `[bg] Background task finished: ${summarize(task)}.`;
 	try {
 		// One call covers both states: when idle, prompt() starts a turn; when streaming,
 		// prompt() routes the message through deliveryMode. A steer lands after the
@@ -166,8 +167,8 @@ const bgTool = defineTool({
 		"Start long-running tasks in the background; the completion is steered into the conversation " +
 		"when the process exits. Prefer bg over bash, sleep, or polling for anything over ~30 seconds " +
 		"(builds, downloads, test suites, CI jobs, training, deploys). " +
-		"action=run returns a task id at once — launch it and keep working; the completion arrives after " +
-		"your current tool calls, so do not end your turn, poll, or check up on it.",
+		"action=run returns a task id at once; the completion arrives after your current tool calls, " +
+		"so do not poll or check up on it. End your turn if the bg task conflicts with your session.",
 	parameters: BgParams,
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -181,8 +182,9 @@ const bgTool = defineTool({
 				const id = nextId++;
 				const name = params.name?.trim() || params.command.slice(0, 40);
 				const logPath = path.join(dir, `bg-${id}.log`);
-				const out = fs.createWriteStream(logPath);
-				const child = spawn(params.command, { shell: true, cwd: ctx.cwd, detached: true });
+				const logFd = fs.openSync(logPath, "w");
+				fs.writeSync(logFd, `$ ${params.command}\n(cwd ${ctx.cwd})\n\n`);
+				const child = spawn(params.command, { shell: true, cwd: ctx.cwd, detached: true, stdio: ["ignore", logFd, logFd] });
 				const task: Task = {
 					id,
 					name,
@@ -193,28 +195,23 @@ const bgTool = defineTool({
 					startedAt: Date.now(),
 				};
 				tasks.set(id, task);
-				child.stdout?.pipe(out);
-				child.stderr?.pipe(out);
 				refreshStatus();
 				child.on("exit", (code, signal) => {
+					closeLog(logFd);
 					if (piRef) onExit(piRef, task, code, signal);
 				});
 				child.on("error", (err) => {
 					task.status = "failed";
 					task.endedAt = Date.now();
-					out.write(`\n[spawn error] ${err.message}\n`);
-					out.end();
+					fs.write(logFd, `\n[spawn error] ${err.message}\n`, () => closeLog(logFd));
 					refreshStatus();
 					ctx.ui.notify(`bg #${id} spawn failed: ${err.message}`, "error");
 				});
-				out.write(`$ ${params.command}\n(cwd ${ctx.cwd})\n\n`);
 				return {
 					content: [
 						{
 							type: "text" as const,
-							text:
-								`Started bg #${id} "${name}" (pid ${child.pid}). Log: ${logPath}\n` +
-								`It is steered into the conversation when it exits. Keep working on other steps; do not poll, sleep, or end your turn waiting for it.`,
+							text: `Started bg #${id} "${name}" (pid ${child.pid}). Log: ${logPath}`,
 						},
 					],
 					details: { task },
