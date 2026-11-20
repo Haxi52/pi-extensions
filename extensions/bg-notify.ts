@@ -164,11 +164,12 @@ const bgTool = defineTool({
 	name: "bg",
 	label: "Background task",
 	description:
-		"Start long-running tasks in the background; the completion is steered into the conversation " +
-		"when the process exits. Prefer bg over bash, sleep, or polling for anything over ~30 seconds " +
-		"(builds, downloads, test suites, CI jobs, training, deploys). " +
-		"action=run returns a task id at once; the completion arrives after your current tool calls, " +
-		"so do not poll or check up on it. End your turn if the bg task conflicts with your session.",
+		"Start tasks in the background. The completion is steered into the conversation when the process exits, " +
+		"so you never wait for a result: carry on with real work, or end your turn if there is none — you are " +
+		"notified either way. Default to bg for anything that is not instant (test suites, builds, downloads, " +
+		"scp/rsync, CI jobs, training, deploys), including when you need the output. Reserve bash for sub-second " +
+		"commands. action=run returns a task id at once; do not poll, sleep, or make filler calls to wait on it. " +
+		"End your turn if the task conflicts with your session.",
 	parameters: BgParams,
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
