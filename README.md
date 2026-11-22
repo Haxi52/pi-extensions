@@ -44,6 +44,30 @@ Web search and page reading, backed by DuckDuckGo's JS-free HTML endpoint (`html
 
 Requests send a desktop browser User-Agent, follow redirects, and time out after 20s (30s for `web_fetch`). If DuckDuckGo rate-limits (a challenge page with no results), the tool reports it instead of returning junk. Cancelled agent turns abort in-flight requests via `ctx.signal`.
 
+### rosemary
+
+Provider for the model router under `~/launch` (`router.py`), with thinking levels.
+
+pi's built-in `llama.cpp` provider speaks to the same router but reads `/props` only for
+models that are already loaded, and maps Qwen thinking to a boolean: a cold router model is
+cached with thinking off, and a warm one offers only `off` and `medium`. This provider asks
+`GET /props?model=<id>&autoload=false`, which the router answers for cold presets too, and
+sends OpenAI's `reasoning_effort` per request, so `/thinking` offers
+`off · low · medium · high · xhigh`. A model's own chat template prunes the list once the
+model is loaded and its real template is read.
+
+- Models appear in `/model` as `rosemary/<router id>`; the provider is listed as **Rosemary**.
+- No `/login` needed for the local listener: the default is `http://127.0.0.1:8088`.
+  `ROSEMARY_BASE_URL` and `ROSEMARY_API_KEY` point elsewhere, or `/login rosemary` stores them.
+- The catalog persists in `models-store.json`, so models are listed before the first refresh;
+  opening `/model` refreshes it. Sidecar entries (`ComfyUI`) are not listed as chat models.
+- A reasoning budget maps to the router's `thinking_budget_tokens` cap.
+
+Checked on `rosemary`: 10 router models listed with all five levels, `--thinking off|low|high`
+produced no thinking / thinking / thinking on `Qwen3.8-UD-IQ4_XS-g012-512k` (Strata 0.1.63).
+The accepted effort names are the router's: an unknown one comes back as
+`unknown reasoning effort '<x>': use none, low, medium or high`.
+
 ## Development
 
 Pure parsing/flattening logic is covered by node:test:
