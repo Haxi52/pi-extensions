@@ -20,10 +20,22 @@ const src = readFileSync(
 
 const tmp = path.join(os.tmpdir(), "pi-web-search-sliced.ts");
 writeFileSync(tmp, src);
-const { parseDuckDuckGoResults, htmlToText } = (await import(pathToFileURL(tmp).href)) as {
+const { parseDuckDuckGoResults, parseSearxngResults, htmlToText } = (await import(pathToFileURL(tmp).href)) as {
 	parseDuckDuckGoResults: (html: string, limit: number) => Array<{ title: string; url: string; snippet: string }>;
+	parseSearxngResults: (
+		text: string,
+		limit: number,
+	) => { results: Array<{ title: string; url: string; snippet: string }>; engine: string; degraded: string[] };
 	htmlToText: (html: string) => string;
 };
+
+// Trimmed from a real capture (GET /search?q=postgres+18+release+date&format=json)
+// of a live SearXNG 2026.11.26 instance: one duplicate URL and one startpage
+// redirect stub ("http:///go/…", no host) were appended to the first results.
+const SEARXNG_SAMPLE = readFileSync(
+	path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "searxng-search.json"),
+	"utf8",
+);
 
 const SAMPLE = `
 <div class="result__body">
@@ -54,6 +66,39 @@ test("respects limit", () => {
 
 test("empty/irrelevant html yields no results", () => {
 	assert.deepEqual(parseDuckDuckGoResults("<html><body>challenge</body></html>", 8), []);
+});
+
+test("SearXNG: maps title/url/content, dedupes URLs, drops host-less stubs", () => {
+	const outcome = parseSearxngResults(SEARXNG_SAMPLE, 8);
+	assert.equal(outcome.engine, "SearXNG");
+	// fixture: 4 distinct real results + 1 duplicate URL + 1 "http:///go/…" stub
+	assert.equal(outcome.results.length, 4);
+	assert.equal(outcome.results[0]!.title, "PostgreSQL: The world's most advanced open source database");
+	assert.equal(outcome.results[0]!.url, "https://www.postgresql.org/");
+	assert.ok(outcome.results[0]!.snippet.includes("PostgreSQL"));
+	assert.ok(!outcome.results.some((r) => r.url.includes("/go/v1/")));
+	assert.ok(!outcome.results.some((r) => r.title === "Duplicate entry"));
+});
+
+test("SearXNG: respects limit", () => {
+	assert.equal(parseSearxngResults(SEARXNG_SAMPLE, 2).results.length, 2);
+});
+
+test("SearXNG: unresponsive_engines are reported, not thrown", () => {
+	const outcome = parseSearxngResults(SEARXNG_SAMPLE, 8);
+	assert.deepEqual(outcome.degraded, ["google (access denied)", "duckduckgo (CAPTCHA)"]);
+});
+
+test("SearXNG: zero results + unresponsive engines => empty results, degraded kept", () => {
+	const body = JSON.stringify({ results: [], unresponsive_engines: [["bing", "Suspended: CAPTCHA"]] });
+	const outcome = parseSearxngResults(body, 8);
+	assert.equal(outcome.results.length, 0); // search() turns this into a fall-through
+	assert.deepEqual(outcome.degraded, ["bing (Suspended: CAPTCHA)"]);
+});
+
+test("SearXNG: non-JSON body throws so the chain falls through", () => {
+	assert.throws(() => parseSearxngResults("<html>captcha</html>", 8), /non-JSON/);
+	assert.throws(() => parseSearxngResults("{oops", 8), /non-JSON/);
 });
 
 test("htmlToText drops scripts/styles and keeps block breaks", () => {

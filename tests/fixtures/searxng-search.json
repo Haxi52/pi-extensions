@@ -1,0 +1,132 @@
+{
+ "query": "postgres 18 release date",
+ "number_of_results": null,
+ "results": [
+  {
+   "url": "https://www.postgresql.org/",
+   "title": "PostgreSQL: The world's most advanced open source database",
+   "content": "4 hours ago · PostgreSQL is a powerful, open source object-relational database system with over 40 years of active development …",
+   "engine": "bing",
+   "engines": [
+    "bing"
+   ],
+   "score": 1.0,
+   "category": "general",
+   "parsed_url": [
+    "https",
+    "www.postgresql.org",
+    "/",
+    "",
+    "",
+    ""
+   ]
+  },
+  {
+   "url": "https://en.wikipedia.org/wiki/PostgreSQL",
+   "title": "PostgreSQL - Wikipedia",
+   "content": "... date or time. (12 May 2016; 11 August 2016; 10 August 2017; 28 August ... PostgreSQL 18, released on September 25, 2025, introduced a new asynchronous ...",
+   "engine": "bing",
+   "engines": [
+    "google cse",
+    "bing"
+   ],
+   "score": 0.8666666666666667,
+   "category": "general",
+   "parsed_url": [
+    "https",
+    "en.wikipedia.org",
+    "/wiki/PostgreSQL",
+    "",
+    "",
+    ""
+   ]
+  },
+  {
+   "url": "https://www.postgresql.org/download/",
+   "title": "PostgreSQL: Downloads",
+   "content": "Downloads PostgreSQL Downloads PostgreSQL is available for download as ready-to-use packages or installers for various …",
+   "engine": "bing",
+   "engines": [
+    "bing"
+   ],
+   "score": 0.5,
+   "category": "general",
+   "parsed_url": [
+    "https",
+    "www.postgresql.org",
+    "/download/",
+    "",
+    "",
+    ""
+   ]
+  },
+  {
+   "url": "https://medium.com/towardsdev/postgresql-18-a-comprehensive-guide-to-new-features-for-dbas-and-developers-b355e48023bf",
+   "title": "PostgreSQL 18: A Comprehensive Guide to New Features for DBAs ...",
+   "content": "Oct 19, 2025 ... PostgreSQL 18, released on September 25, 2025, represents one of the most significant updates in recent PostgreSQL history.",
+   "engine": "google cse",
+   "engines": [
+    "google cse"
+   ],
+   "score": 0.5,
+   "category": "general",
+   "parsed_url": [
+    "https",
+    "medium.com",
+    "/towardsdev/postgresql-18-a-comprehensive-guide-to-new-features-for-dbas-and-developers-b355e48023bf",
+    "",
+    "",
+    ""
+   ]
+  },
+  {
+   "url": "https://www.postgresql.org/",
+   "title": "Duplicate entry",
+   "content": "4 hours ago · PostgreSQL is a powerful, open source object-relational database system with over 40 years of active development …",
+   "engine": "brave",
+   "engines": [
+    "brave"
+   ],
+   "score": 1.0,
+   "category": "general",
+   "parsed_url": [
+    "https",
+    "www.postgresql.org",
+    "/",
+    "",
+    "",
+    ""
+   ]
+  },
+  {
+   "url": "http:///go/v1/AAAfake",
+   "title": "PostgreSQL - Wikipedia",
+   "content": "... date or time. (12 May 2016; 11 August 2016; 10 August 2017; 28 August ... PostgreSQL 18, released on September 25, 2025, introduced a new asynchronous ...",
+   "engine": "startpage",
+   "engines": [
+    "google cse",
+    "bing"
+   ],
+   "score": 0.8666666666666667,
+   "category": "general",
+   "parsed_url": [
+    "https",
+    "en.wikipedia.org",
+    "/wiki/PostgreSQL",
+    "",
+    "",
+    ""
+   ]
+  }
+ ],
+ "unresponsive_engines": [
+  [
+   "google",
+   "access denied"
+  ],
+  [
+   "duckduckgo",
+   "CAPTCHA"
+  ]
+ ]
+}

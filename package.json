@@ -1,7 +1,7 @@
 {
   "name": "pi-extensions",
   "version": "0.3.0",
-  "description": "Personal pi extensions (bg-notify: background tasks with agent notifications; web-search: DuckDuckGo web search and page fetch tools; rosemary: ~/launch router provider with thinking levels)",
+  "description": "Personal pi extensions (bg-notify: background tasks with agent notifications; web-search: SearXNG+DuckDuckGo web search and page fetch tools; rosemary: ~/launch router provider with thinking levels)",
   "keywords": ["pi-package"],
   "license": "MIT",
   "scripts": {

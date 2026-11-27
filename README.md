@@ -36,13 +36,17 @@ Background tasks with agent notification. Long-running work (builds, downloads, 
 
 ### web-search
 
-Web search and page reading, backed by DuckDuckGo's JS-free HTML endpoint (`html.duckduckgo.com/html/`). No API key, no quota, no SDK. DDG's `uddg=` redirect wrappers are unwrapped to the real target URL and pages are flattened to readable text (scripts/styles/comments dropped, entities decoded).
+Web search and page reading. Primary engine: a private [SearXNG](https://docs.searxng.org/) instance via its JSON API; fallback: DuckDuckGo's JS-free HTML endpoint (`html.duckduckgo.com/html/`). No API key, no quota, no SDK. DDG's `uddg=` redirect wrappers are unwrapped to the real target URL and pages are flattened to readable text (scripts/styles/comments dropped, entities decoded).
 
-- `web_search { query, limit? }` — DuckDuckGo search, returns numbered title / URL / snippet results (default 8, max 20)
+**Engine order:** SearXNG → DuckDuckGo. SearXNG is only used when the `SEARXNG_URL` environment variable is set (e.g. `SEARXNG_URL=http://192.168.1.42:8080`); with it unset the tool is DDG-only, exactly as before. Each engine failure is retried on the next engine, and the failed engine goes on a 10-minute cooldown; error messages name every engine's failure.
+
+- `web_search { query, limit? }` — web search, returns numbered title / URL / snippet results (default 8, max 20)
 - `web_fetch { url }` — GET a URL and return its text, truncated to pi's 50KB / 2000 line limits
 - `/websearch <query>` — human-facing search, top 5 results in a notification
 
-Requests send a desktop browser User-Agent, follow redirects, and time out after 20s (30s for `web_fetch`). If DuckDuckGo rate-limits (a challenge page with no results), the tool reports it instead of returning junk. Cancelled agent turns abort in-flight requests via `ctx.signal`.
+SearXNG responses are checked for `unresponsive_engines`: when upstream engines did not answer (CAPTCHA, rate limit, …) the results still come back, but the output ends with `engines not answered: google (Suspended: CAPTCHA), …` and names the serving engine, so coverage gaps are visible instead of silent.
+
+Requests send a desktop browser User-Agent, follow redirects, and time out after 20s (30s for `web_fetch`). If the search rate-limits (a challenge page with no results), the tool reports it instead of returning junk. Cancelled agent turns abort in-flight requests via `ctx.signal`.
 
 ### rosemary
 
