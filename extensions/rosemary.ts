@@ -8,8 +8,10 @@
  *
  * The router under ~/launch takes OpenAI's `reasoning_effort` per request
  * (`none | low | medium | high | xhigh`), and it answers
- * `GET /props?model=<id>&autoload=false` for cold presets too, so this provider
- * knows each model's levels before its first request and offers the whole ladder.
+ * `GET /llamacpp/props?model=<id>&autoload=false` for cold presets too, so this
+ * provider knows each model's levels before its first request and offers the whole
+ * ladder.  The router namespaces its surfaces by standard: the catalog and props
+ * live under `/llamacpp`, completions under `/v1`.
  *
  * Endpoint (all optional):
  *   ROSEMARY_BASE_URL   router URL, default http://127.0.0.1:8088
@@ -125,7 +127,7 @@ class RosemaryClient {
 	}
 
 	async list(signal: AbortSignal): Promise<RouterModelInfo[]> {
-		const payload = (await this.request("/models", signal)) as { data?: unknown } | undefined;
+		const payload = (await this.request("/llamacpp/models", signal)) as { data?: unknown } | undefined;
 		const data = Array.isArray(payload?.data) ? payload.data : undefined;
 		if (!data) throw new Error("router returned an invalid model catalog");
 		const models: RouterModelInfo[] = [];
@@ -148,7 +150,7 @@ class RosemaryClient {
 
 	async props(model: string, signal: AbortSignal): Promise<RouterProps> {
 		const query = new URLSearchParams({ model, autoload: "false" });
-		return ((await this.request(`/props?${query}`, signal)) ?? {}) as RouterProps;
+		return ((await this.request(`/llamacpp/props?${query}`, signal)) ?? {}) as RouterProps;
 	}
 }
 
