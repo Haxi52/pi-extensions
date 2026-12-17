@@ -72,6 +72,10 @@ produced no thinking / thinking / thinking on `Qwen3.8-UD-IQ4_XS-g012-512k` (Str
 The accepted effort names are the router's: an unknown one comes back as
 `unknown reasoning effort '<x>': use none, low, medium or high`.
 
+### pi-subagent
+
+Fork of [earendil-works/pi-subagent](https://github.com/earendil-works/pi-subagent) with one behavior change: when a subagent finishes or fails, its final response is injected into the parent conversation (new turn when idle, steer when busy), so the agent never has to block on `subagent wait`. The bundled skill tells the model to spawn and move on. Everything else — `subagent` CLI, tmux sessions, lifecycle, `/subagent` command — is upstream unchanged.
+
 ## Development
 
 Pure parsing/flattening logic is covered by node:test:
