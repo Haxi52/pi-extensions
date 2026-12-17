@@ -20,6 +20,11 @@
  *   Install on other machines: pi install git:github.com/Haxi52/pi-extensions
  *   Updates: pi update --extensions
  *
+ * Task metadata and logs persist in `$PI_CODING_AGENT_DIR/tmp/bg` (default
+ * ~/.pi/agent/tmp/bg) and survive a restart: ids stay unique, `bg list`/`bg log`
+ * still see old tasks, and a process still running from a previous session is
+ * watched until it exits (exit code unknown). Files older than 7 days are pruned.
+ *
  * Tools:
  *   bg run  { command, name? }  - start command in background, returns task id
  *   bg list                     - list tasks and statuses
@@ -38,7 +43,7 @@ import { spawn } from "node:child_process";
 import { Type } from "@earendil-works/pi-ai";
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-type TaskStatus = "running" | "done" | "failed" | "killed";
+type TaskStatus = "running" | "done" | "failed" | "killed" | "unknown";
 
 interface Task {
 	id: number;
@@ -51,22 +56,104 @@ interface Task {
 	endedAt?: number;
 	exitCode?: number | null;
 	signal?: string | null;
+	/** Started by an earlier session; no child handle, so completion is polled. */
+	orphan?: boolean;
 }
 
 const tasks = new Map<number, Task>();
 let nextId = 1;
-let logDir: string | undefined;
+let loaded = false;
+const sessionStamp = `${process.pid.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const KILL_ESCALATION_MS = 5_000;
 
 // Latest context we've seen, so completion callbacks can notify/steer.
 let lastCtx: ExtensionContext | undefined;
 // pi reference, captured at startup (tool execute() has no pi in scope).
 let piRef: ExtensionAPI | undefined;
 
-function ensureLogDir(): string {
-	if (!logDir || !fs.existsSync(logDir)) {
-		logDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bg-"));
+function logDir(): string {
+	const configured = process.env.PI_CODING_AGENT_DIR?.trim();
+	const dir = path.join(configured ? path.resolve(configured) : path.join(os.homedir(), ".pi", "agent"), "tmp", "bg");
+	fs.mkdirSync(dir, { recursive: true });
+	return dir;
+}
+
+function tasksFile(): string {
+	return path.join(logDir(), "tasks.json");
+}
+
+function readStored(): Task[] {
+	try {
+		const parsed = JSON.parse(fs.readFileSync(tasksFile(), "utf8"));
+		return Array.isArray(parsed) ? (parsed as Task[]).filter((t) => t && typeof t.id === "number" && typeof t.logPath === "string") : [];
+	} catch {
+		return [];
 	}
-	return logDir;
+}
+
+function saveTasks(): void {
+	try {
+		fs.writeFileSync(tasksFile(), JSON.stringify([...tasks.values()], null, 2));
+	} catch {
+		/* best effort */
+	}
+}
+
+function pidAlive(pid?: number): boolean {
+	if (!pid) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		return (err as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+function prune(): void {
+	const dir = logDir();
+	const cutoff = Date.now() - RETENTION_MS;
+	const keep = readStored().filter((t) => {
+		if (t.status === "running" || (t.endedAt ?? 0) >= cutoff) return true;
+		try {
+			fs.rmSync(t.logPath, { force: true });
+		} catch {
+			/* gone already */
+		}
+		return false;
+	});
+	try {
+		const referenced = new Set(keep.map((t) => t.logPath));
+		for (const entry of fs.readdirSync(dir)) {
+			const full = path.join(dir, entry);
+			if (!entry.startsWith("bg-") || referenced.has(full)) continue;
+			if (fs.statSync(full).mtimeMs >= cutoff) continue;
+			fs.rmSync(full, { force: true });
+		}
+		fs.writeFileSync(tasksFile(), JSON.stringify(keep, null, 2));
+	} catch {
+		/* best effort */
+	}
+}
+
+function loadTasks(): void {
+	if (loaded) return;
+	loaded = true;
+	prune();
+	for (const t of readStored()) {
+		if (t.status === "running") {
+			if (pidAlive(t.pid)) t.orphan = true;
+			else {
+				t.status = "unknown";
+				t.endedAt = t.endedAt ?? Date.now();
+			}
+		}
+		nextId = Math.max(nextId, t.id + 1);
+		tasks.set(t.id, t);
+	}
+	checkOrphans();
+	refreshStatus();
 }
 
 function closeLog(fd: number): void {
@@ -84,7 +171,7 @@ function elapsed(task: Task): string {
 }
 
 function summarize(task: Task): string {
-	const bits = [`#${task.id} "${task.name}"`, task.status];
+	const bits = [`#${task.id} "${task.name}"`, task.orphan ? `${task.status} (other session)` : task.status];
 	if (task.exitCode !== undefined && task.exitCode !== null) bits.push(`exit ${task.exitCode}`);
 	if (task.signal) bits.push(`signal ${task.signal}`);
 	bits.push(`took ${elapsed(task)}`);
@@ -109,7 +196,29 @@ function refreshStatus(): void {
 		(t) => `${theme.fg("accent", "●")}${theme.fg("dim", ` #${t.id} ${t.name} ${elapsed(t)}`)}`,
 	);
 	lastCtx.ui.setStatus("bg-status", `bg: ${parts.join("  ")}`);
-	if (!statusTimer) statusTimer = setInterval(refreshStatus, 5_000);
+	if (!statusTimer) statusTimer = setInterval(tick, 5_000);
+}
+
+function tick(): void {
+	checkOrphans();
+	refreshStatus();
+}
+
+// Completion of a process started by a previous session: polled, so no exit code.
+function checkOrphans(): void {
+	let changed = false;
+	for (const task of tasks.values()) {
+		if (task.status !== "running" || !task.orphan) continue;
+		if (pidAlive(task.pid)) continue;
+		task.status = "unknown";
+		task.orphan = false;
+		task.endedAt = Date.now();
+		changed = true;
+		if (lastCtx) lastCtx.ui.notify(summarize(task), "warning");
+		terminalNotify(summarize(task));
+		if (piRef) notifyAgent(piRef, `[bg] Background task from an earlier session finished: ${summarize(task)} (exit code unknown).`);
+	}
+	if (changed) saveTasks();
 }
 let statusTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -127,8 +236,7 @@ function terminalNotify(text: string): void {
 const deliveryMode: "steer" | "followUp" =
 	process.env.PI_BG_NOTIFY_MODE === "followUp" ? "followUp" : "steer";
 
-function notifyAgent(pi: ExtensionAPI, task: Task): void {
-	const text = `[bg] Background task finished: ${summarize(task)}.`;
+function notifyAgent(pi: ExtensionAPI, text: string): void {
 	try {
 		// One call covers both states: when idle, prompt() starts a turn; when streaming,
 		// prompt() routes the message through deliveryMode. A steer lands after the
@@ -149,7 +257,8 @@ function onExit(pi: ExtensionAPI, task: Task, code: number | null, signal: strin
 	if (lastCtx) lastCtx.ui.notify(summarize(task), task.status === "done" ? "info" : "warning");
 	refreshStatus();
 	terminalNotify(summarize(task));
-	notifyAgent(pi, task);
+	notifyAgent(pi, `[bg] Background task finished: ${summarize(task)}.`);
+	saveTasks();
 }
 
 const BgParams = Type.Object({
@@ -164,12 +273,13 @@ const bgTool = defineTool({
 	name: "bg",
 	label: "Background task",
 	description:
-		"Start tasks in the background. The completion is steered into the conversation when the process exits, " +
-		"so you never wait for a result: carry on with real work, or end your turn if there is none — you are " +
-		"notified either way. Default to bg for anything that is not instant (test suites, builds, downloads, " +
-		"scp/rsync, CI jobs, training, deploys), including when you need the output. Reserve bash for sub-second " +
-		"commands. action=run returns a task id at once; do not poll, sleep, or make filler calls to wait on it. " +
-		"End your turn if the task conflicts with your session.",
+		"Start tasks in the background. Default to bg for ANY command that may take more than ~1s: " +
+		"builds, compiles, test suites, installs, downloads, scp/rsync, docker, CI jobs, training, deploys. " +
+		"Needing the result before your next step is NOT a reason to use bash - the completion is delivered " +
+		"back into the conversation, so you never wait: run it with bg, then end your turn (or do unrelated " +
+		"work). You will be notified when it exits, with the output. Reserve bash for sub-second commands " +
+		"(ls, grep, cat). action=run returns a task id at once; do not poll, sleep, or make filler calls " +
+		"waiting for it.",
 	parameters: BgParams,
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -179,10 +289,10 @@ const bgTool = defineTool({
 		switch (params.action) {
 			case "run": {
 				if (!params.command?.trim()) return fail("run requires a command");
-				const dir = ensureLogDir();
+				loadTasks();
 				const id = nextId++;
 				const name = params.name?.trim() || params.command.slice(0, 40);
-				const logPath = path.join(dir, `bg-${id}.log`);
+				const logPath = path.join(logDir(), `bg-${sessionStamp}-${id}.log`);
 				const logFd = fs.openSync(logPath, "w");
 				fs.writeSync(logFd, `$ ${params.command}\n(cwd ${ctx.cwd})\n\n`);
 				const child = spawn(params.command, { shell: true, cwd: ctx.cwd, detached: true, stdio: ["ignore", logFd, logFd] });
@@ -197,6 +307,7 @@ const bgTool = defineTool({
 				};
 				tasks.set(id, task);
 				refreshStatus();
+				saveTasks();
 				child.on("exit", (code, signal) => {
 					closeLog(logFd);
 					if (piRef) onExit(piRef, task, code, signal);
@@ -206,6 +317,7 @@ const bgTool = defineTool({
 					task.endedAt = Date.now();
 					fs.write(logFd, `\n[spawn error] ${err.message}\n`, () => closeLog(logFd));
 					refreshStatus();
+					saveTasks();
 					ctx.ui.notify(`bg #${id} spawn failed: ${err.message}`, "error");
 				});
 				return {
@@ -220,7 +332,8 @@ const bgTool = defineTool({
 			}
 
 			case "list": {
-				const all = [...tasks.values()];
+				loadTasks();
+				const all = [...tasks.values()].sort((a, b) => a.id - b.id);
 				const text = all.length
 					? all.map(summarize).join("\n")
 					: "No background tasks this session.";
@@ -228,10 +341,11 @@ const bgTool = defineTool({
 			}
 
 			case "log": {
+				loadTasks();
 				const task = params.id !== undefined ? tasks.get(params.id) : undefined;
 				if (!task) return fail(`log requires a valid id (see bg list)`);
 				const lines = params.lines ?? 100;
-				const raw = fs.readFileSync(task.logPath, "utf8").split("\n");
+				const raw = fs.existsSync(task.logPath) ? fs.readFileSync(task.logPath, "utf8").split("\n") : ["(log pruned)"];
 				const tail = raw.slice(-lines).join("\n");
 				return {
 					content: [{ type: "text" as const, text: `[${task.status}] ${task.logPath}\n${tail}` }],
@@ -244,16 +358,28 @@ const bgTool = defineTool({
 				if (!task) return fail(`kill requires a valid id (see bg list)`);
 				if (task.status !== "running") return fail(`bg #${task.id} is already ${task.status}`);
 				task.status = "killed";
+				task.orphan = false;
 				task.endedAt = Date.now();
 				refreshStatus();
-				try {
-					if (task.pid) process.kill(-task.pid, "SIGTERM");
-				} catch {
+				saveTasks();
+				const groupSignal = (sig: NodeJS.Signals) => {
+					if (!task.pid) return false;
 					try {
-						if (task.pid) process.kill(task.pid, "SIGTERM");
+						process.kill(-task.pid, sig);
+						return true;
 					} catch {
-						/* already gone */
+						try {
+							process.kill(task.pid, sig);
+							return true;
+						} catch {
+							return false;
+						}
 					}
+				};
+				if (groupSignal("SIGTERM")) {
+					setTimeout(() => {
+						if (pidAlive(task.pid)) groupSignal("SIGKILL");
+					}, KILL_ESCALATION_MS).unref();
 				}
 				return {
 					content: [{ type: "text" as const, text: `Killed bg #${task.id} "${task.name}" (no notification sent).` }],
@@ -271,6 +397,7 @@ export default function (pi: ExtensionAPI) {
 	piRef = pi;
 	pi.on("session_start", async (_event, ctx) => {
 		lastCtx = ctx;
+		loadTasks();
 	});
 
 	pi.registerTool(bgTool);
@@ -279,7 +406,8 @@ export default function (pi: ExtensionAPI) {
 		description: "List background tasks started with the bg tool",
 		handler: async (_args, ctx) => {
 			lastCtx = ctx;
-			const all = [...tasks.values()];
+			loadTasks();
+			const all = [...tasks.values()].sort((a, b) => a.id - b.id);
 			if (!all.length) {
 				ctx.ui.notify("No background tasks this session.", "info");
 				return;

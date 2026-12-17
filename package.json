@@ -1,6 +1,6 @@
 {
   "name": "pi-extensions",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Personal pi extensions (bg-notify: background tasks with agent notifications; web-search: SearXNG+DuckDuckGo web search and page fetch tools; rosemary: ~/launch router provider with thinking levels; pi-subagent: fork of earendil-works/pi-subagent with auto-injected completion results)",
   "keywords": ["pi-package"],
   "license": "MIT",

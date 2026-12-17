@@ -33,6 +33,7 @@ Background tasks with agent notification. Long-running work (builds, downloads, 
 - `bg log { id, lines? }` — tail a task's log
 - `bg kill { id }` — stop a task (no notification)
 - `/bg` — human-facing task list; running tasks show in the footer; desktop notification (OSC 777) on finish
+- Tasks and logs persist in `~/.pi/agent/tmp/bg` for 7 days, so `bg list` / `bg log` still reach tasks from earlier sessions; a process still running from a previous session is watched until it exits (no exit code). `kill` sends SIGTERM to the process group, SIGKILL after 5s
 
 ### web-search
 
