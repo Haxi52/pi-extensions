@@ -149,7 +149,11 @@ export default function subagentExtension(pi: ExtensionAPI) {
 				if (existsSync(queue) && readdirSync(queue).some((file) => file.endsWith(".json"))) continue;
 				notified.set(run.handle, marker);
 				const message = readLatestAssistant(run.sessionFile);
-				deliverCompletion(run, `finished:\n\n${message ? assistantText(message) : "(no response text)"}`);
+				const reminder =
+					`\n\nThis subagent is now idle and keeps its context: send it more work with ` +
+					`subagent send ${run.handle} "<message>"` +
+					`, or close it out with \`subagent stop ${run.handle}\` when no longer needed.`;
+				deliverCompletion(run, `finished:\n\n${message ? assistantText(message) : "(no response text)"}${reminder}`);
 			}
 		};
 
