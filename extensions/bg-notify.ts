@@ -187,7 +187,7 @@ function startBgTask(command: string, ctx: ExtensionToolContext) {
 		fs.write(logFd, `\n[spawn error] ${err.message}\n`, () => closeLog(logFd));
 		refreshStatus();
 		saveTasks();
-		ctx.ui.notify(`bg #${id} spawn failed: ${err.message}`, "error");
+		uiNotify(`bg #${id} spawn failed: ${err.message}`, "error");
 	});
 	return {
 		content: [
@@ -217,23 +217,44 @@ function summarize(task: Task): string {
 	return bits.join(" | ");
 }
 
+// Captured ctx goes stale after session replacement/reload; UI calls on it can throw.
+function uiNotify(text: string, level: "info" | "warning" | "error" = "info"): void {
+	try {
+		lastCtx?.ui.notify(text, level);
+	} catch {
+		/* stale ctx */
+	}
+}
+
+function uiSetStatus(value: string | undefined): void {
+	try {
+		lastCtx?.ui.setStatus("bg-status", value);
+	} catch {
+		/* stale ctx */
+	}
+}
+
 // Persistent footer indicator: "● #1 download 12m30s  ● #2 build 3m1s"
 function refreshStatus(): void {
 	if (!lastCtx) return;
 	const running = [...tasks.values()].filter((t) => t.status === "running");
 	if (!running.length) {
-		lastCtx.ui.setStatus("bg-status", undefined);
+		uiSetStatus(undefined);
 		if (statusTimer) {
 			clearInterval(statusTimer);
 			statusTimer = undefined;
 		}
 		return;
 	}
-	const theme = lastCtx.ui.theme;
-	const parts = running.map(
-		(t) => `${theme.fg("accent", "●")}${theme.fg("dim", ` #${t.id} ${t.name} ${elapsed(t)}`)}`,
-	);
-	lastCtx.ui.setStatus("bg-status", `bg: ${parts.join("  ")}`);
+	try {
+		const theme = lastCtx.ui.theme;
+		const parts = running.map(
+			(t) => `${theme.fg("accent", "●")}${theme.fg("dim", ` #${t.id} ${t.name} ${elapsed(t)}`)}`,
+		);
+		uiSetStatus(`bg: ${parts.join("  ")}`);
+	} catch {
+		return;
+	}
 	if (!statusTimer) statusTimer = setInterval(tick, 5_000);
 }
 
@@ -252,7 +273,7 @@ function checkOrphans(): void {
 		task.orphan = false;
 		task.endedAt = Date.now();
 		changed = true;
-		if (lastCtx) lastCtx.ui.notify(summarize(task), "warning");
+		if (lastCtx) uiNotify(summarize(task), "warning");
 		terminalNotify(summarize(task));
 		if (piRef) notifyAgent(piRef, `[bg] Background task from an earlier session finished: ${summarize(task)} (exit code unknown).`);
 	}
@@ -292,7 +313,7 @@ function onExit(pi: ExtensionAPI, task: Task, code: number | null, signal: strin
 	task.exitCode = code;
 	task.signal = signal;
 	task.status = code === 0 ? "done" : "failed";
-	if (lastCtx) lastCtx.ui.notify(summarize(task), task.status === "done" ? "info" : "warning");
+	uiNotify(summarize(task), task.status === "done" ? "info" : "warning");
 	refreshStatus();
 	terminalNotify(summarize(task));
 	notifyAgent(pi, `[bg] Background task finished: ${summarize(task)}.`);
