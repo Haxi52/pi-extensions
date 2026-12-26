@@ -2,9 +2,12 @@
  * bg-notify - Background tasks that notify the agent when they finish.
  *
  * Long-running work (model downloads, cmake builds, training runs) is started
- * with the `bg` tool, which returns immediately. When the process exits, the
- * extension sends a user message ("task X finished, exit code N") so the agent
- * notices completion on its own, checks the log, and continues.
+ * with `bash { command, background: true }`, which returns immediately. The
+ * extension overrides the built-in bash tool: foreground calls proxy to the
+ * original implementation, background calls detach the process. When the
+ * process exits, the extension sends a user message ("task X finished, exit
+ * code N") so the agent notices completion on its own, checks the log, and
+ * continues.
  *
  * Delivery is *steering*: if the agent is mid-run, the completion enters after
  * the current assistant turn finishes its tool calls, i.e. before the next LLM
@@ -26,7 +29,7 @@
  * watched until it exits (exit code unknown). Files older than 7 days are pruned.
  *
  * Tools:
- *   bg run  { command, name? }  - start command in background, returns task id
+ *   bash { command, timeout?, background? } - run a command; background=true detaches it
  *   bg list                     - list tasks and statuses
  *   bg log  { id, lines? }      - tail a task's log
  *   bg kill { id }              - kill a running task (no notification)
@@ -40,8 +43,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 
-import { Type } from "@earendil-works/pi-ai";
-import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { createBashToolDefinition, defineTool, type ExtensionAPI, type ExtensionContext, type ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 
 type TaskStatus = "running" | "done" | "failed" | "killed" | "unknown";
 
@@ -162,6 +165,41 @@ function closeLog(fd: number): void {
 	} catch {}
 }
 
+function startBgTask(command: string, ctx: ExtensionToolContext) {
+	loadTasks();
+	const id = nextId++;
+	const name = command.slice(0, 40);
+	const logPath = path.join(logDir(), `bg-${sessionStamp}-${id}.log`);
+	const logFd = fs.openSync(logPath, "w");
+	fs.writeSync(logFd, `$ ${command}\n(cwd ${ctx.cwd})\n\n`);
+	const child = spawn(command, { shell: true, cwd: ctx.cwd, detached: true, stdio: ["ignore", logFd, logFd] });
+	const task: Task = { id, name, command, pid: child.pid, status: "running", logPath, startedAt: Date.now() };
+	tasks.set(id, task);
+	refreshStatus();
+	saveTasks();
+	child.on("exit", (code, signal) => {
+		closeLog(logFd);
+		if (piRef) onExit(piRef, task, code, signal);
+	});
+	child.on("error", (err) => {
+		task.status = "failed";
+		task.endedAt = Date.now();
+		fs.write(logFd, `\n[spawn error] ${err.message}\n`, () => closeLog(logFd));
+		refreshStatus();
+		saveTasks();
+		ctx.ui.notify(`bg #${id} spawn failed: ${err.message}`, "error");
+	});
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: `Started bg #${id} "${name}" (pid ${child.pid}). Log: ${logPath}. You will be notified when it exits.`,
+			},
+		],
+		details: { task },
+	};
+}
+
 function elapsed(task: Task): string {
 	const end = task.endedAt ?? Date.now();
 	const secs = Math.round((end - task.startedAt) / 1000);
@@ -262,24 +300,45 @@ function onExit(pi: ExtensionAPI, task: Task, code: number | null, signal: strin
 }
 
 const BgParams = Type.Object({
-	action: Type.String({ enum: ["run", "list", "log", "kill"], description: "run | list | log | kill" }),
-	command: Type.Optional(Type.String({ description: "Shell command to run in background (action=run)" })),
-	name: Type.Optional(Type.String({ description: "Short label for the task (action=run)" })),
+	action: Type.String({ enum: ["list", "log", "kill"], description: "list | log | kill" }),
 	id: Type.Optional(Type.Number({ description: "Task id (action=log/kill)" })),
 	lines: Type.Optional(Type.Number({ description: "Log lines to return (action=log, default 100)" })),
+});
+
+const innerBash = createBashToolDefinition(process.cwd());
+
+const bashTool = defineTool({
+	name: "bash",
+	label: "Bash",
+	description:
+		innerBash.description +
+		" Set background: true for any command that may take more than ~1s (builds, compiles, test " +
+		"suites, installs, downloads, scp/rsync, docker, CI jobs, training, deploys): it returns a task " +
+		"id immediately and you are notified when the command exits, with the output. Needing the " +
+		"result before your next step is NOT a reason to run it in the foreground - end your turn (or " +
+		"do unrelated work) instead. Do not poll, sleep, or make filler calls waiting for a background " +
+		"task. Reserve foreground bash for sub-second commands (ls, grep, cat).",
+	promptSnippet: innerBash.promptSnippet,
+	promptGuidelines: innerBash.promptGuidelines,
+	parameters: Type.Object({
+		command: Type.String({ description: "Shell command to run" }),
+		timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (foreground only)" })),
+		background: Type.Optional(Type.Boolean({ description: "Run detached in the background; returns a task id immediately" })),
+	}),
+
+	async execute(toolCallId, params, signal, onUpdate, ctx) {
+		lastCtx = ctx;
+		if (params.background) return startBgTask(params.command, ctx);
+		return innerBash.execute(toolCallId, { command: params.command, timeout: params.timeout }, signal, onUpdate, ctx);
+	},
 });
 
 const bgTool = defineTool({
 	name: "bg",
 	label: "Background task",
 	description:
-		"Start tasks in the background. Default to bg for ANY command that may take more than ~1s: " +
-		"builds, compiles, test suites, installs, downloads, scp/rsync, docker, CI jobs, training, deploys. " +
-		"Needing the result before your next step is NOT a reason to use bash - the completion is delivered " +
-		"back into the conversation, so you never wait: run it with bg, then end your turn (or do unrelated " +
-		"work). You will be notified when it exits, with the output. Reserve bash for sub-second commands " +
-		"(ls, grep, cat). action=run returns a task id at once; do not poll, sleep, or make filler calls " +
-		"waiting for it.",
+		"Manage background tasks started with bash background=true: list tasks and statuses, tail a " +
+		"task's log, or kill a running task. Starting tasks is done with the bash tool, not this one.",
 	parameters: BgParams,
 
 	async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -287,50 +346,6 @@ const bgTool = defineTool({
 		const fail = (msg: string) => ({ content: [{ type: "text" as const, text: msg }], details: { error: msg } });
 
 		switch (params.action) {
-			case "run": {
-				if (!params.command?.trim()) return fail("run requires a command");
-				loadTasks();
-				const id = nextId++;
-				const name = params.name?.trim() || params.command.slice(0, 40);
-				const logPath = path.join(logDir(), `bg-${sessionStamp}-${id}.log`);
-				const logFd = fs.openSync(logPath, "w");
-				fs.writeSync(logFd, `$ ${params.command}\n(cwd ${ctx.cwd})\n\n`);
-				const child = spawn(params.command, { shell: true, cwd: ctx.cwd, detached: true, stdio: ["ignore", logFd, logFd] });
-				const task: Task = {
-					id,
-					name,
-					command: params.command,
-					pid: child.pid,
-					status: "running",
-					logPath,
-					startedAt: Date.now(),
-				};
-				tasks.set(id, task);
-				refreshStatus();
-				saveTasks();
-				child.on("exit", (code, signal) => {
-					closeLog(logFd);
-					if (piRef) onExit(piRef, task, code, signal);
-				});
-				child.on("error", (err) => {
-					task.status = "failed";
-					task.endedAt = Date.now();
-					fs.write(logFd, `\n[spawn error] ${err.message}\n`, () => closeLog(logFd));
-					refreshStatus();
-					saveTasks();
-					ctx.ui.notify(`bg #${id} spawn failed: ${err.message}`, "error");
-				});
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: `Started bg #${id} "${name}" (pid ${child.pid}). Log: ${logPath}`,
-						},
-					],
-					details: { task },
-				};
-			}
-
 			case "list": {
 				loadTasks();
 				const all = [...tasks.values()].sort((a, b) => a.id - b.id);
@@ -400,10 +415,11 @@ export default function (pi: ExtensionAPI) {
 		loadTasks();
 	});
 
+	pi.registerTool(bashTool);
 	pi.registerTool(bgTool);
 
 	pi.registerCommand("bg", {
-		description: "List background tasks started with the bg tool",
+		description: "List background tasks started via bash background=true",
 		handler: async (_args, ctx) => {
 			lastCtx = ctx;
 			loadTasks();

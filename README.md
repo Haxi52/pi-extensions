@@ -26,9 +26,9 @@ pi remove git:github.com/Haxi52/pi-extensions
 
 ### bg-notify
 
-Background tasks with agent notification. Long-running work (builds, downloads, test suites, docker/CI jobs) starts with the `bg` tool and returns immediately; when the process exits, the agent receives a message and continues, so it never has to poll.
+Background tasks with agent notification. Long-running work (builds, downloads, test suites, docker/CI jobs) starts with `bash { command, background: true }` and returns immediately; when the process exits, the agent receives a message and continues, so it never has to poll. The extension overrides the built-in `bash` tool: foreground calls proxy to the original implementation, background calls detach.
 
-- `bg run { command, name? }` — start in background, returns task id
+- `bash { command, timeout?, background? }` — run a command; `background: true` returns a task id immediately
 - `bg list` — tasks and statuses
 - `bg log { id, lines? }` — tail a task's log
 - `bg kill { id }` — stop a task (no notification)
